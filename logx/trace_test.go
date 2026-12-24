@@ -139,7 +139,7 @@ func TestReplaceGoZeroWritesThroughLogger(t *testing.T) {
 	l, buf := newTestLogger(t, Config{Level: "debug"})
 
 	// 直接验证桥接写入器可被 go-zero 原生 logx 使用
-	replaceGoZero(l)
+	replaceGoZero(l, Config{GoZeroStat: true, GoZeroAccessLog: true})
 	zlogx.Info("native logx message")
 
 	got := entries(t, buf)

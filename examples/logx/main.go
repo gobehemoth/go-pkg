@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -40,7 +41,11 @@ func main() {
 		Output:      logFile,
 		Rotation:    logx.RotationDaily,
 		KeepDays:    7,
-		// ReplaceGoZero 默认 true：go-zero 框架内部日志也会走这里
+		// 接管 go-zero 框架内部日志（用 go-zero conf 加载 yaml 时默认 true）
+		ReplaceGoZero: true,
+		// go-zero 的 stat 统计日志与 [HTTP] 访问日志默认丢弃，按需打开
+		GoZeroStat:      false,
+		GoZeroAccessLog: false,
 	}
 
 	if err := logx.SetUp(cfg); err != nil {
@@ -58,30 +63,53 @@ func main() {
 	logx.Stat("stat 分类（统计）")
 	logx.Severe("severe 分类")
 
-	fmt.Println("\n== 2. 链式调用 ==")
+	fmt.Println("\n== 2. 链式调用（Logger 链）==")
 	logx.With(logx.Field("order_id", 1001)).
 		WithFields(logx.Field("amount", 99.5)).
 		Infow("下单成功", logx.Field("channel", "app"))
 
 	logx.WithDuration(1500 * time.Millisecond).Info("带耗时的日志")
 
-	fmt.Println("\n== 3. 链路追踪（ctx 中有 span 时自动带 trace / span）==")
+	fmt.Println("\n== 3. 链式构建（Event 链，End() 结束）==")
+	// 不传参数 → 返回 Event，链式追加字段，End() 才写出
+	logx.Info().
+		Int("age", 20).
+		String("name", "alice").
+		Any("id", map[string]any{"no": 1001}).
+		End()
+
+	logx.Debug().Msg("debug 也支持链式").Int("retry", 3).End()
+	logx.Warn().Msg("库存不足").String("sku", "A-001").End()
+
+	if err := doSomething(); err != nil {
+		logx.Error().Err(err).String("scene", "下单").End()
+	}
+
+	logx.Info().Msgf("用户 %s 下单成功", "alice").Int("amount", 99).End()
+
+	// 绑定 ctx（自动带 trace / span 与 ctx 字段）+ 强制堆栈
+	logx.Error().Ctx(contextWithSpan()).Err(errors.New("演示错误")).Stack().End()
+
+	// 级别未开启时返回 nil，链式与 End() 都是安全空操作
+	logx.With(logx.Field("k", 1)).Info().Int("age", 20).End()
+
+	fmt.Println("\n== 4. 链路追踪（ctx 中有 span 时自动带 trace / span）==")
 	ctx := contextWithSpan()
 	logx.WithContext(ctx).Infow("带 trace 的日志")
 
-	fmt.Println("\n== 4. context 携带字段 ==")
+	fmt.Println("\n== 5. context 携带字段 ==")
 	ctx = logx.ContextWithFields(ctx, logx.Field("uid", 7))
 	logx.WithContext(ctx).Info("ctx 字段会自动带上")
 
-	fmt.Println("\n== 5. 全局字段 ==")
+	fmt.Println("\n== 6. 全局字段 ==")
 	logx.AddGlobalFields(logx.Field("env", "demo"))
 	logx.Info("带全局字段")
 	logx.ResetGlobalFields()
 
-	fmt.Println("\n== 6. go-zero 原生日志已被接管 ==")
+	fmt.Println("\n== 7. go-zero 原生日志已被接管 ==")
 	zlogx.Info("这行来自 go-zero 原生 logx，实际由 zap 输出")
 
-	fmt.Println("\n== 7. 独立 logger（不影响全局）==")
+	fmt.Println("\n== 8. 独立 logger（不影响全局）==")
 	other, err := logx.New(logx.Config{
 		Level:         "info",
 		Format:        "console",
@@ -94,8 +122,14 @@ func main() {
 	defer other.Close()
 
 	other.Named("worker").Infow("独立 logger 的日志", logx.Field("job", "sync"))
+	other.Info().String("job", "sync").Int("batch", 10).End()
 
 	fmt.Printf("\n日志文件: %s\n", logFile)
+}
+
+// doSomething 演示返回一个错误，供 Error().Err(err) 使用。
+func doSomething() error {
+	return errors.New("库存服务超时")
 }
 
 // contextWithSpan 构造一个带有效 SpanContext 的 context，模拟真实链路。

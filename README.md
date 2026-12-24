@@ -73,26 +73,102 @@ total, resp, err := request.CallValue[int64](ctx, c.Get("/users/count"))
 ## 日志（logx，基于 zap）
 
 ```yaml
-log:
+Logx:                    # 字段名随意，如 log / Logx
   level: info
   format: json
   output: ./logs/app.log
   keep_days: 7
-  rotation: size        # size | daily
+  rotation: size         # size | daily
+  go_zero_stat: false        # 是否保留 go-zero 的 stat 统计日志（默认丢弃）
+  go_zero_access_log: false  # 是否保留 go-zero rest 的 [HTTP] 访问日志（默认丢弃）
 ```
 
 ```go
 logx.MustSetup(logx.Config{Level: "info", Format: "json", Output: "./logs/app.log", KeepDays: 7})
 defer logx.Close()
 
+// 1) 直接输出（与 go-zero 原生写法一致）
 logx.Info("hello")
-logx.With(logx.String("uid", "1")).WithContext(ctx).Info("done")  // 链式，自动带 trace/span
 logx.Errorf("failed: %v", err)
+logx.With(logx.String("uid", "1")).WithContext(ctx).Info("done")  // Logger 链，自动带 trace/span
 logx.Stat("每分钟统计")   // go-zero 兼容分类：Slow / Stat / Severe / Alert
+
+// 2) 链式构建：级别方法不传参 → 返回 Event，End() 结束并写出
+logx.Info().Int("age", 20).String("name", "alice").Any("id", id).End()
+logx.Error().Err(err).End()
+logx.Warn().Msg("库存不足").String("sku", "A-001").End()
+logx.Info().Msgf("用户 %s 下单", name).Ctx(ctx).End()
 ```
 
-字段键与 go-zero 原生一致（`caller` / `content` / `duration` / `level` / `span` / `@timestamp` / `trace`）。
-`replace_go_zero`（默认 true）会把 go-zero 原生 `logx` 整体接到本 logger 上，原有调用无需改动。
+支持的等级：`debug` / `info` / `warn` / `error` / `fatal` / `panic`
+（兼容 go-zero 别名 `slow`=warn、`stat`=info、`severe`=error）。
+
+### 链式构建（Event）
+
+每个级别方法（`Debug / Info / Warn / Error / Fatal / Panic / Slow / Stat / Severe`）
+**不传参数**时返回 `*Event`，链式追加字段，`End()` 结束并写出：
+
+```go
+l.Info().Int("age", 20).String("name", "alice").Any("id", v).End()
+l.Error().Err(err).End()
+```
+
+| 分类 | 方法 |
+|---|---|
+| 字段 | `Field` `Fields` `Any` `String` `Int` `Int8/16/32/64` `Uint` `Uint8/16/32/64` `Float32/64` `Bool` `Bytes` `Dur` `Time` `Err` |
+| 消息 | `Msg(string)` `Msgf(format, ...)` |
+| 修饰 | `Ctx(ctx)`（带 trace/span 与 ctx 字段） `Stack()`（强制堆栈） |
+| 结束 | `End()` |
+
+约定：
+
+- **未调用 `End()` 不产生任何日志记录**；重复 `End()` 只写一次。
+- 级别未开启（或 `disable_stat` 且为 stat）时返回 `nil`，所有链式方法与 `End()` 都是安全空操作。
+- `Err(nil)` 不写入 `error` 字段。
+- 带参数的旧写法 `l.Info("msg")` **完全兼容**，立即写出。
+- `Event` 继承所在 `Logger` 的链式字段、全局字段与 `ctx`。
+
+字段键：`time`（服务器本地时间，JSON 中固定为第一个字段）/ `level` / `content` / `caller` /
+`logger` / `trace` / `span` / `duration` / `stack`。
+
+```json
+{"time":"2026-12-23 20:16:42.753","level":"error","content":"...","caller":"a.go:1","trace":"...","span":"..."}
+```
+
+时间格式可用 `time_format` 自定义（Go 时间布局），默认 `2006-01-02 15:04:05.000`。
+
+### caller 指向业务调用点
+
+`caller` 按**包路径过滤栈帧**得出（不是固定 skip 层数），自动跳过
+`go-pkg` / `go-zero 日志层（core/logx、core/logc）` / `gorm` / `zap` / `runtime`，
+因此无论封装多少层，caller 都落在业务代码上：
+
+```json
+{"caller":"handler/verifyhandler.go:20"}   // 调用 response.ParamError 的那一行
+```
+
+而不是封装库内部（`response/response.go:192`）。
+
+业务自己写了日志封装层时，用 `caller_skip_packages` 追加要跳过的包路径前缀：
+
+```yaml
+Logx:
+  caller_skip_packages:
+    - github.com/foo/myapp/pkg/logger
+```
+
+框架自身产生的日志（`stat/usage.go`、`rest/handler/loghandler.go` 等）caller 仍显示框架文件位置。
+不需要 caller 时设 `disable_caller: true`。
+
+### 接管 go-zero 原生日志
+
+`replace_go_zero`（默认 true）实现 go-zero `logx.Writer` 并 `SetWriter`，框架内部
+（rest / rpc / sqlx / stat / load）的日志全部改由 zap 输出，原有 `logx.` / `logc.` 调用无需改动：
+
+- 接管时会**先消费 go-zero 的 `logx.SetUp` 的 `setupOnce`**，`rest.MustNewServer` 之后再初始化日志也不会把 writer 换回去
+- go-zero 的 **stat 统计日志**（CPU/内存、shedding_stat、qps）与 rest 的 **`[HTTP]` 访问日志**默认直接丢弃，
+  不产生任何日志记录；需要时把 `go_zero_stat` / `go_zero_access_log` 打开
+- 桥接日志的 `caller` 用 go-zero 传入的字段（指向真实调用点），不会与 zap 的 caller 重复
 
 ## ORM（gormx，基于 gorm）
 

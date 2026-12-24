@@ -54,12 +54,13 @@ const (
 	RotationDaily = "daily" // 按天切割
 )
 
-// DefaultTimeFormat 与 go-zero 原生保持一致的时间格式。
-const DefaultTimeFormat = "2006-01-02T15:04:05.000Z07:00"
+// DefaultTimeFormat 是默认时间格式：服务器本地时间，精确到毫秒。
+const DefaultTimeFormat = "2006-01-02 15:04:05.000"
 
-// 日志字段键名，与 go-zero 原生保持一致，便于沿用既有日志检索规则。
+// 日志字段键名。
 const (
-	TimeKey     = "@timestamp"
+	// TimeKey 时间字段键名，值为服务器本地时间。
+	TimeKey     = "time"
 	LevelKey    = "level"
 	MessageKey  = "content"
 	CallerKey   = "caller"
@@ -104,13 +105,22 @@ type Config struct {
 	DisableCaller bool `json:"disable_caller,optional" yaml:"disable_caller"`
 
 	// CallerSkip 额外的调用栈跳过层数，包装日志库时使用。
+	//
+	// 一般无需设置：caller 默认按包路径过滤栈帧（见 caller.go），
+	// 自动跳过 logx / go-pkg / go-zero 日志层 / gorm，落到业务调用点。
 	CallerSkip int `json:"caller_skip,optional" yaml:"caller_skip"`
+
+	// CallerSkipPackages 额外跳过的包路径前缀，用于业务自己的日志封装层。
+	//
+	// 例如业务写了 myapp/pkg/logger 包装本包，希望 caller 指向更外层调用点时，
+	// 填 ["github.com/foo/myapp/pkg/logger"]。
+	CallerSkipPackages []string `json:"caller_skip_packages,optional" yaml:"caller_skip_packages"`
 
 	// Stacktrace 达到该级别及以上时附带堆栈；none 表示不附带。
 	Stacktrace string `json:"stacktrace,default=error" yaml:"stacktrace"`
 
-	// TimeFormat 时间格式，Go 时间布局，默认 DefaultTimeFormat。
-	TimeFormat string `json:"time_format,default=2006-01-02T15:04:05.000Z07:00" yaml:"time_format"`
+	// TimeFormat 时间格式，Go 时间布局，默认 DefaultTimeFormat（服务器本地时间）。
+	TimeFormat string `json:"time_format,optional" yaml:"time_format"`
 
 	// Rotation 文件切割方式：size / daily。
 	Rotation string `json:"rotation,default=size" yaml:"rotation"`
@@ -139,6 +149,15 @@ type Config struct {
 
 	// ReplaceGoZero 为 true 时把 go-zero 框架内部日志也接到本 logger。
 	ReplaceGoZero bool `json:"replace_go_zero,default=true" yaml:"replace_go_zero"`
+
+	// GoZeroStat 是否输出 go-zero 框架的 stat 统计日志
+	// （CPU/内存占用、shedding_stat、qps 等，由 stat / load 包每分钟输出）。
+	// 默认 false：接管后直接丢弃，不产生任何日志记录。
+	GoZeroStat bool `json:"go_zero_stat,optional" yaml:"go_zero_stat"`
+
+	// GoZeroAccessLog 是否输出 go-zero rest LogHandler 的 [HTTP] 访问日志。
+	// 默认 false：接管后直接丢弃，不产生任何日志记录。
+	GoZeroAccessLog bool `json:"go_zero_access_log,optional" yaml:"go_zero_access_log"`
 }
 
 // withDefaults 补齐零值字段，使手工构造 Config 时也能拿到合理默认值。
@@ -226,7 +245,7 @@ func ParseLevel(level string) (zapcore.Level, error) {
 	return lvl, nil
 }
 
-// encoderConfig 生成 zap 编码器配置，键名与 go-zero 原生保持一致。
+// encoderConfig 生成 zap 编码器配置。
 func (c Config) encoderConfig() zapcore.EncoderConfig {
 	return zapcore.EncoderConfig{
 		TimeKey:        TimeKey,
@@ -237,10 +256,17 @@ func (c Config) encoderConfig() zapcore.EncoderConfig {
 		StacktraceKey:  StackKey,
 		LineEnding:     zapcore.DefaultLineEnding,
 		EncodeLevel:    zapcore.LowercaseLevelEncoder,
-		EncodeTime:     zapcore.TimeEncoderOfLayout(c.TimeFormat),
+		EncodeTime:     localTimeEncoder(c.TimeFormat),
 		EncodeDuration: zapcore.MillisDurationEncoder,
 		EncodeCaller:   zapcore.ShortCallerEncoder,
 		EncodeName:     zapcore.FullNameEncoder,
+	}
+}
+
+// localTimeEncoder 按给定布局输出服务器本地时间。
+func localTimeEncoder(layout string) zapcore.TimeEncoder {
+	return func(t time.Time, enc zapcore.PrimitiveArrayEncoder) {
+		enc.AppendString(t.Local().Format(layout))
 	}
 }
 
@@ -252,7 +278,8 @@ func (c Config) buildEncoder() zapcore.Encoder {
 	case FormatConsole, FormatPlain:
 		return zapcore.NewConsoleEncoder(ec)
 	default:
-		return zapcore.NewJSONEncoder(ec)
+		// JSON 额外保证 time 是第一个字段（zap 原生固定 level 在前）。
+		return newOrderedJSONEncoder(ec, c.TimeFormat)
 	}
 }
 

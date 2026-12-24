@@ -14,3 +14,12 @@ func sprint(v any) string {
 
 	return fmt.Sprint(v)
 }
+
+// formatf 按格式拼日志消息。
+func formatf(f string, v ...any) string {
+	if len(v) == 0 {
+		return f
+	}
+
+	return fmt.Sprintf(f, v...)
+}
