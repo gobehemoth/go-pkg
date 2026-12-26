@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/gobehemoth/go-pkg/errorx"
 	"github.com/gobehemoth/go-pkg/response"
 
 	"github.com/zeromicro/go-zero/rest"
@@ -32,12 +33,30 @@ func FromContext(ctx context.Context) *Claims {
 //
 // 校验失败时直接写统一响应（HTTP 200 + code=40100），不再放行到业务。
 func Handler(is Issuer) rest.Middleware {
+	return authHandler(func(r *http.Request) (*Claims, error) {
+		return is.Parse(extractToken(r))
+	}, writeUnauthorized)
+}
+
+// SessionHandler authenticates requests against both the JWT and its session.
+func SessionHandler(s *Session) rest.Middleware {
+	return authHandler(func(r *http.Request) (*Claims, error) {
+		return s.Parse(r.Context(), s.TokenFromRequest(r))
+	}, func(w http.ResponseWriter, r *http.Request, err error) {
+		if errorx.IsCode(err, errorx.CodeUnauthorized) {
+			writeUnauthorized(w, r, err)
+			return
+		}
+		response.Fail(r.Context(), w, err)
+	})
+}
+
+func authHandler(parse func(*http.Request) (*Claims, error), onError func(http.ResponseWriter, *http.Request, error)) rest.Middleware {
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			token := extractToken(r)
-			claims, err := is.Parse(token)
+			claims, err := parse(r)
 			if err != nil {
-				writeUnauthorized(w, r, err)
+				onError(w, r, err)
 				return
 			}
 
@@ -52,14 +71,23 @@ func Handler(is Issuer) rest.Middleware {
 // 默认从 Authorization: Bearer <token> 读取；HeaderKey / Scheme 由 Config 控制，
 // 但中间件只依赖 Issuer 接口，因此这里按通用约定处理 Authorization + Bearer。
 func extractToken(r *http.Request) string {
-	auth := r.Header.Get(DefaultHeaderKey)
+	return readToken(r, DefaultHeaderKey, DefaultScheme)
+}
+
+// TokenFromRequest reads the token using the session's configured header and scheme.
+func (s *Session) TokenFromRequest(r *http.Request) string {
+	return readToken(r, s.cfg.HeaderKey, s.cfg.Scheme)
+}
+
+func readToken(r *http.Request, header, scheme string) string {
+	auth := r.Header.Get(header)
 	if auth == "" {
 		return ""
 	}
 
 	// 兼容 "Bearer xxx" 与纯 "xxx" 两种写法
 	parts := strings.SplitN(auth, " ", 2)
-	if len(parts) == 2 && strings.EqualFold(parts[0], DefaultScheme) {
+	if len(parts) == 2 && strings.EqualFold(parts[0], scheme) {
 		return strings.TrimSpace(parts[1])
 	}
 

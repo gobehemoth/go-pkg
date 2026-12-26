@@ -9,9 +9,13 @@ go-pkg/
 ├── request/    基于 resty v2 的 HTTP 客户端（接口先行 + 链式 + 绑定任意结构体）
 ├── logx/       基于 zap 的日志系统，可整体替换 go-zero 原生 logx
 ├── gormx/      基于 gorm 的 ORM，可替换 go-zero 原生 sqlx
+├── redisx/     共用 go-zero Redis 客户端和配置
+├── jwt/        JWT 签发、鉴权与可撤销会话
 ├── examples/   各包调用示例（go run ./examples/<包名>）
 └── doc/specs/  本地变更记录（已 gitignore）
 ```
+
+[JWT 会话接入与 Redis 配置](doc/jwt-session.md)
 
 ## 统一响应契约
 
