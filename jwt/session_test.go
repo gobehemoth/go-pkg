@@ -2,6 +2,7 @@ package jwt
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -38,6 +39,10 @@ func TestSessionMemory(t *testing.T) {
 	claims, err := s.Parse(ctx, first)
 	if err != nil || claims.Map["jti"] == "override" || claims.Map["role"] != "admin" {
 		t.Fatalf("Parse returned claims=%+v err=%v", claims, err)
+	}
+	storedToken, err := s.store.get(ctx, claims.Map["jti"].(string))
+	if err != nil || storedToken != first {
+		t.Fatalf("memory must contain the original token, err=%v", err)
 	}
 	if _, err := other.Parse(ctx, first); !errorx.IsCode(err, errorx.CodeUnauthorized) {
 		t.Fatalf("a different memory store must reject the token, got %v", err)
@@ -116,9 +121,9 @@ func TestSessionRedis(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := cfg.Jwt.KeyPrefix + claims.Map["jti"].(string)
-	digest, err := server.DB(2).Get(key)
-	if err != nil || digest != tokenDigest(token) || server.DB(2).TTL(key) <= 0 || server.DB(0).Exists(key) {
-		t.Fatalf("session must be registered as a digest with a TTL, err=%v", err)
+	storedToken, err := server.DB(2).Get(key)
+	if err != nil || storedToken != token || server.DB(2).TTL(key) <= 0 || server.DB(0).Exists(key) {
+		t.Fatalf("Redis must contain the original token with a TTL, err=%v", err)
 	}
 	server.FastForward(time.Minute)
 	if _, err := s.Parse(ctx, token); !errorx.IsCode(err, errorx.CodeUnauthorized) {
@@ -134,6 +139,22 @@ func TestSessionRedis(t *testing.T) {
 	}
 	if _, err := s.Parse(ctx, token); !errorx.IsCode(err, errorx.CodeUnauthorized) {
 		t.Fatalf("cross-instance logout must revoke the token, got %v", err)
+	}
+
+	token, err = s.Issue(ctx, Claims{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err = s.Parse(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key = cfg.Jwt.KeyPrefix + claims.Map["jti"].(string)
+	if err := server.DB(2).Set(key, fmt.Sprintf("%x", sha256.Sum256([]byte(token)))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Parse(ctx, token); !errorx.IsCode(err, errorx.CodeUnauthorized) {
+		t.Fatalf("a legacy digest must not authorize a session, got %v", err)
 	}
 
 	token, err = s.Issue(ctx, Claims{})

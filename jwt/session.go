@@ -3,8 +3,7 @@ package jwt
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
+	"crypto/subtle"
 	"maps"
 	"strings"
 	"time"
@@ -82,7 +81,7 @@ func (s *Session) Issue(ctx context.Context, claims Claims) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := s.store.save(ctx, id, tokenDigest(token), claims.ExpiresAt); err != nil {
+	if err := s.store.save(ctx, id, token, claims.ExpiresAt); err != nil {
 		return "", errorx.Wrap(errorx.CodeInternal, errorx.MessageInternal, err)
 	}
 	return token, nil
@@ -94,11 +93,11 @@ func (s *Session) Parse(ctx context.Context, token string) (*Claims, error) {
 	if err != nil {
 		return nil, err
 	}
-	digest, err := s.store.get(ctx, id)
+	storedToken, err := s.store.get(ctx, id)
 	if err != nil {
 		return nil, errorx.Wrap(errorx.CodeInternal, errorx.MessageInternal, err)
 	}
-	if digest != tokenDigest(token) || !time.Now().Before(claims.ExpiresAt) {
+	if subtle.ConstantTimeCompare([]byte(storedToken), []byte(token)) != 1 || !time.Now().Before(claims.ExpiresAt) {
 		return nil, errorx.ErrUnauthorized
 	}
 	return claims, nil
@@ -110,8 +109,8 @@ func (s *Session) Revoke(ctx context.Context, token string) error {
 	if err != nil {
 		return err
 	}
-	digest, err := s.store.get(ctx, id)
-	if err == nil && digest == tokenDigest(token) {
+	storedToken, err := s.store.get(ctx, id)
+	if err == nil && subtle.ConstantTimeCompare([]byte(storedToken), []byte(token)) == 1 {
 		err = s.store.remove(ctx, id)
 	}
 	if err != nil {
@@ -130,9 +129,4 @@ func (s *Session) parseClaims(token string) (*Claims, string, error) {
 		return nil, "", errorx.ErrUnauthorized
 	}
 	return claims, id, nil
-}
-
-func tokenDigest(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
 }

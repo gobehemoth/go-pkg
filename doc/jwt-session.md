@@ -2,6 +2,8 @@
 
 业务工程可以用同一套 JWT 接口在进程内存和 Redis 之间切换。配置中的 `secret` 直接作为签名密钥读取。
 
+会话保存签发给客户端的完整 JWT。Redis 的键为 `key_prefix + jti`，值可直接用作 Bearer Token。升级后旧版摘要会话需要重新登录。
+
 ```yaml
 Jwt:
   secret: "请替换成项目的随机签名密钥"
