@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gobehemoth/go-pkg/redisx"
+	"github.com/redis/go-redis/v9"
 )
 
 type sessionStore interface {
@@ -88,7 +89,7 @@ func (r *redisSessionStore) save(ctx context.Context, id, digest string, expires
 	if seconds <= 0 {
 		return errSessionExpired
 	}
-	created, err := r.client.SetnxExCtx(ctx, r.prefix+id, digest, int(seconds))
+	created, err := r.client.SetNX(ctx, r.prefix+id, digest, time.Duration(seconds)*time.Second).Result()
 	if err != nil {
 		return err
 	}
@@ -99,10 +100,13 @@ func (r *redisSessionStore) save(ctx context.Context, id, digest string, expires
 }
 
 func (r *redisSessionStore) get(ctx context.Context, id string) (string, error) {
-	return r.client.GetCtx(ctx, r.prefix+id)
+	digest, err := r.client.Get(ctx, r.prefix+id).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", nil
+	}
+	return digest, err
 }
 
 func (r *redisSessionStore) remove(ctx context.Context, id string) error {
-	_, err := r.client.DelCtx(ctx, r.prefix+id)
-	return err
+	return r.client.Del(ctx, r.prefix+id).Err()
 }

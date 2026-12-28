@@ -3,6 +3,7 @@ package jwt
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -92,15 +93,19 @@ func TestSessionRedis(t *testing.T) {
 		Jwt   SessionConfig
 		Redis *redisx.Config `json:",optional"`
 	}
-	yaml := "Jwt:\n  secret: test-secret\n  use_redis: true\n  key_prefix: 'verify:test:jwt:'\nRedis:\n  Host: " + server.Addr() + "\n"
+	yaml := fmt.Sprintf("Jwt:\n  secret: test-secret\n  use_redis: true\n  key_prefix: 'verify:test:jwt:'\nRedis:\n  Host: %q\n  Port: %s\n  Db: 2\n", server.Host(), server.Port())
 	if err := conf.LoadFromYamlBytes([]byte(yaml), &cfg); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := NewSession(cfg.Jwt, nil); !errorx.IsCode(err, errorx.CodeInvalidParam) {
 		t.Fatalf("Redis mode must require a client, got %v", err)
 	}
-	s := MustNewSession(cfg.Jwt, redisx.MustNew(*cfg.Redis))
-	other := MustNewSession(cfg.Jwt, redisx.MustNew(*cfg.Redis))
+	client := redisx.MustNew(*cfg.Redis)
+	t.Cleanup(func() { _ = client.Close() })
+	otherClient := redisx.MustNew(*cfg.Redis)
+	t.Cleanup(func() { _ = otherClient.Close() })
+	s := MustNewSession(cfg.Jwt, client)
+	other := MustNewSession(cfg.Jwt, otherClient)
 	ctx := context.Background()
 	token, err := s.Issue(ctx, Claims{ExpiresAt: time.Now().Add(time.Minute)})
 	if err != nil {
@@ -111,8 +116,8 @@ func TestSessionRedis(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := cfg.Jwt.KeyPrefix + claims.Map["jti"].(string)
-	digest, err := server.Get(key)
-	if err != nil || digest != tokenDigest(token) || server.TTL(key) <= 0 {
+	digest, err := server.DB(2).Get(key)
+	if err != nil || digest != tokenDigest(token) || server.DB(2).TTL(key) <= 0 || server.DB(0).Exists(key) {
 		t.Fatalf("session must be registered as a digest with a TTL, err=%v", err)
 	}
 	server.FastForward(time.Minute)

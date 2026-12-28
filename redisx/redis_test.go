@@ -2,6 +2,7 @@ package redisx
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -10,35 +11,63 @@ import (
 )
 
 func TestNewRejectsMissingHost(t *testing.T) {
-	if _, err := New(Config{Type: "node"}); err == nil {
+	if _, err := New(Config{Port: 6379}); err == nil {
 		t.Fatal("New must reject a missing host")
+	}
+}
+
+func TestNewRejectsLegacyAddress(t *testing.T) {
+	if _, err := New(Config{Host: "127.0.0.1:6379", Port: 6379}); err == nil {
+		t.Fatal("New must reject Host with an embedded port")
+	}
+}
+
+func TestTLSOptions(t *testing.T) {
+	opts, err := (Config{Host: "::1", Port: 6380, UseSsl: true}).options()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.Addr != "[::1]:6380" || opts.TLSConfig == nil || opts.TLSConfig.InsecureSkipVerify {
+		t.Fatal("expected the configured IPv6 address and TLS certificate verification")
 	}
 }
 
 func TestRedisClient(t *testing.T) {
 	server := miniredis.RunT(t)
+	server.RequireUserAuth("session-user", "test-password")
 	var cfg Config
-	if err := conf.LoadFromYamlBytes([]byte("Host: "+server.Addr()+"\nNonBlock: false\n"), &cfg); err != nil {
+	yaml := fmt.Sprintf("Host: %q\nPort: %s\nDb: 3\nUserName: session-user\nPassWord: test-password\nUseSsl: false\n", server.Host(), server.Port())
+	if err := conf.LoadFromYamlBytes([]byte(yaml), &cfg); err != nil {
 		t.Fatal(err)
 	}
 	client := MustNew(cfg)
+	t.Cleanup(func() { _ = client.Close() })
 	ctx := context.Background()
 
-	if err := client.SetexCtx(ctx, "expiring", "value", 10); err != nil {
+	if err := client.Set(ctx, "expiring", "value", 10*time.Second).Err(); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := client.GetCtx(ctx, "expiring"); err != nil || got != "value" {
-		t.Fatalf("GetCtx = %q, %v; want value", got, err)
+	if got, err := client.Get(ctx, "expiring").Result(); err != nil || got != "value" {
+		t.Fatalf("Get = %q, %v; want value", got, err)
+	}
+	if !server.DB(3).Exists("expiring") || server.DB(0).Exists("expiring") {
+		t.Fatal("key must be written only to the configured database")
 	}
 	server.FastForward(10 * time.Second)
-	if got, err := client.GetCtx(ctx, "expiring"); err != nil || got != "" {
-		t.Fatalf("GetCtx after expiration = %q, %v; want empty", got, err)
+	if server.DB(3).Exists("expiring") {
+		t.Fatal("key must expire")
 	}
 
-	if err := client.SetCtx(ctx, "deleted", "value"); err != nil {
+	if err := client.Set(ctx, "deleted", "value", 0).Err(); err != nil {
 		t.Fatal(err)
 	}
-	if count, err := client.DelCtx(ctx, "deleted"); err != nil || count != 1 {
-		t.Fatalf("DelCtx = %d, %v; want one deleted key", count, err)
+	if count, err := client.Del(ctx, "deleted").Result(); err != nil || count != 1 {
+		t.Fatalf("Del = %d, %v; want one deleted key", count, err)
+	}
+
+	cfg.PassWord = "incorrect"
+	if invalidClient, err := New(cfg); err == nil {
+		_ = invalidClient.Close()
+		t.Fatal("New must reject invalid credentials")
 	}
 }
